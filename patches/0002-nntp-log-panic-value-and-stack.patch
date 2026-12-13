@@ -1,7 +1,7 @@
-From 6f557304259c4144bac58236762cf2b4f4379cbc Mon Sep 17 00:00:00 2001
+From 6ba2cd85979513f3d369a5824ad24b6879b09d3a Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 23 Nov 2026 15:50:25 -0500
-Subject: [PATCH] nntp: log panic value and stack
+Subject: [PATCH 2/2] nntp: log panic value and stack
 
 safeExecute logs recovered panics with Interface("panic", r). zerolog
 marshals runtime errors such as runtime.boundsError as {}, so the log
@@ -130,3 +130,4 @@ index 0000000..c773c2a
 +}
 -- 
 2.43.0
+

@@ -1,0 +1,104 @@
+From f09e3ebee2161557150f70f9f9d3d87d3867ef96 Mon Sep 17 00:00:00 2001
+From: Blake Eiseman <binkatl@me.com>
+Date: Mon, 16 Nov 2026 07:16:58 -0500
+Subject: [PATCH 1/2] Skip names FUSE rejects in directory listings
+
+One name the kernel rejects (empty, "."/"..", '/', NUL, over 1024
+bytes) in a FUSE readdir makes it fail the whole listing with EIO,
+hiding every other entry. Skip such names in Dir.Readdir with a
+rate-limited warning.
+
+Upstream beta already skips the internal "__" store keys (#488,
+cb8e790); this keeps the listing guard on top of that.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DxiWomHqSB2mKe5689eyrs
+---
+ pkg/mount/dfs/backend/hanwen/dir.go           | 29 +++++++++++++++++++
+ .../dfs/backend/hanwen/dirent_name_test.go    | 23 +++++++++++++++
+ 2 files changed, 52 insertions(+)
+ create mode 100644 pkg/mount/dfs/backend/hanwen/dirent_name_test.go
+
+diff --git a/pkg/mount/dfs/backend/hanwen/dir.go b/pkg/mount/dfs/backend/hanwen/dir.go
+index c81332b..9faec16 100644
+--- a/pkg/mount/dfs/backend/hanwen/dir.go
++++ b/pkg/mount/dfs/backend/hanwen/dir.go
+@@ -5,6 +5,7 @@ package hanwen
+ import (
+ 	"context"
+ 	"path"
++	"strings"
+ 	"sync/atomic"
+ 	"syscall"
+ 	"time"
+@@ -293,6 +294,16 @@ func (d *Dir) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
+ 
+ 	fuseEntries := make([]fuse.DirEntry, 0, len(entries))
+ 	for _, info := range entries {
++		// The kernel fails the whole readdir with EIO on one name it
++		// rejects, hiding every other entry. Skip such names instead.
++		if !validDirentName(info.Name()) {
++			event := d.logger.Warn()
++			if d.rlLogger != nil {
++				event = d.rlLogger.Rate("invalid-dirent:" + d.name + ":" + truncateForLog(info.Name())).Warn()
++			}
++			event.Str("dir", d.name).Int("bytes", len(info.Name())).Str("name", truncateForLog(info.Name())).Msg("Skipping entry with a name FUSE rejects")
++			continue
++		}
+ 		mode := uint32(fuse.S_IFREG | 0644)
+ 		if info.IsDir() {
+ 			mode = fuse.S_IFDIR | 0755
+@@ -407,3 +418,21 @@ func (d *Dir) Rmdir(ctx context.Context, name string) syscall.Errno {
+ 
+ 	return 0
+ }
++
++// maxDirentName is the kernel's FUSE_NAME_MAX.
++const maxDirentName = 1024
++
++// validDirentName reports whether the kernel accepts name in a FUSE
++// directory listing: non-empty, at most 1024 bytes, no '/' or NUL, and not
++// "." or "..".
++func validDirentName(name string) bool {
++	return name != "" && name != "." && name != ".." &&
++		len(name) <= maxDirentName && !strings.ContainsAny(name, "/\x00")
++}
++
++func truncateForLog(name string) string {
++	if len(name) > 120 {
++		return name[:120] + "…"
++	}
++	return name
++}
+diff --git a/pkg/mount/dfs/backend/hanwen/dirent_name_test.go b/pkg/mount/dfs/backend/hanwen/dirent_name_test.go
+new file mode 100644
+index 0000000..cf61795
+--- /dev/null
++++ b/pkg/mount/dfs/backend/hanwen/dirent_name_test.go
+@@ -0,0 +1,23 @@
++package hanwen
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestValidDirentName(t *testing.T) {
++	for name, want := range map[string]bool{
++		"Release.Name.2024.1080p":            true,
++		"":                                   false,
++		".":                                  false,
++		"..":                                 false,
++		"AC/DC.Live":                         false,
++		"bad\x00name":                        false,
++		strings.Repeat("a", maxDirentName):   true,
++		strings.Repeat("a", maxDirentName+1): false,
++	} {
++		if got := validDirentName(name); got != want {
++			t.Errorf("validDirentName(%q) = %v, want %v", truncateForLog(name), got, want)
++		}
++	}
++}
+-- 
+2.43.0
+

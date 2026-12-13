@@ -4,9 +4,13 @@ Upstream [sirrobot01/decypharr](https://github.com/sirrobot01/decypharr) plus fi
 
 | Patch | Fixes |
 |---|---|
-| `patches/0001-sab-history-delete-missing-ok.patch` | [#474](https://github.com/sirrobot01/decypharr/issues/474): SABnzbd history delete of an already-gone item returns HTTP 500, so Arrs retry every minute |
-| `patches/0002-sanitize-entry-errors.patch` | [#475](https://github.com/sirrobot01/decypharr/issues/475): raw RAR header bytes (NUL) in `fail_message` break the Arr blocklist on PostgreSQL |
-| `patches/0003-skip-internal-entries-and-invalid-dirent-names.patch` | [#488](https://github.com/sirrobot01/decypharr/issues/488): the internal `__migration_status__` record shows up as an entry with an empty name, so listing `__all__` fails with `Input/output error`. Also skips any other name the kernel rejects. |
+| `patches/0001-fuse-skip-invalid-dirent-names.patch` | One name the kernel rejects (empty, `.`/`..`, `/`, NUL, over 1024 bytes) fails a whole FUSE readdir with `Input/output error`. Skip such names with a rate-limited warning. |
+| `patches/0002-nntp-log-panic-value-and-stack.patch` | Recovered NNTP panics log as `panic={}`. Log the text, type and (rate-limited) stack. |
+| `patches/deps/0001-rapidyenc-uu-zero-length.patch` | rapidyenc `detectFormat` panics with `slice bounds out of range [1:0]` on a body line starting with `` ` `` or a space, so that segment fails on every provider. |
+
+Upstream fixed #474, #475 and #488 on its `beta` branch (67140cc, 1051ffd, cb8e790), so those patches were dropped. These three are rebased on beta bf1d4f4 and also built and tested there.
+
+To build beta: **Actions → Build patched Decypharr → Run workflow** with `tag: beta` and `force` ticked. That pushes `:beta-patched` (and `:latest`).
 
 ## How it works
 

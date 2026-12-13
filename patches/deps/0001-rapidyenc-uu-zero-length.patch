@@ -2,10 +2,10 @@
 # Fix: detectFormat panics with "slice bounds out of range [1:0]" when a body line starts with '`' or a space (UU length 0).
 diff --git a/detectformat_uu_test.go b/detectformat_uu_test.go
 new file mode 100644
-index 0000000..8834eed
+index 0000000..f3b83c1
 --- /dev/null
 +++ b/detectformat_uu_test.go
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,21 @@
 +package rapidyenc
 +
 +import "testing"
@@ -20,16 +20,18 @@ index 0000000..8834eed
 +					t.Fatalf("detectFormat(%q) panicked: %v", line, p)
 +				}
 +			}()
++			d := &Decoder{statusLineConsumed: true}
 +			r := &Response{}
-+			r.detectFormat([]byte(line))
++			r.Metadata.StatusCode = nntpBody
++			r.detectFormat(d, []byte(line))
 +		}()
 +	}
 +}
 diff --git a/response.go b/response.go
-index 688f6c3..ed41580 100644
+index 71faaed..c778269 100644
 --- a/response.go
 +++ b/response.go
-@@ -209,7 +209,7 @@ func (r *Response) detectFormat(line []byte) {
+@@ -217,7 +217,7 @@ func (r *Response) detectFormat(decoder *Decoder, line []byte) {
  		decodeUUCharWorkaround(first),
  		decodeUUChar(first),
  	} {
@@ -37,3 +39,4 @@ index 688f6c3..ed41580 100644
 +		if length < 1 || n < length {
  			continue
  		}
+ 
