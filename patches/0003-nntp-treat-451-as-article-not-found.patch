@@ -1,0 +1,159 @@
+From 937c2fb9ca9730f900e3bf6516caf54231832c71 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 12:47:29 -0500
+Subject: [PATCH] nntp: treat 451 (article taken down) as article not found
+
+Some providers answer 451 instead of 430 for articles removed by a
+takedown. classifyNNTPError mapped 451 to ErrorTypeProtocol, so:
+
+- BatchStat counted the article as an operational error whenever one
+  provider said 451, even if every other provider said 430. The import
+  availability check and the repair sweep ignore such errors, so posts
+  with most articles gone were accepted as complete.
+- ExecuteWithFailover returned immediately on a 451 without trying the
+  remaining providers.
+
+Classify 451 like 430. An article is still available if any provider
+has it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ internal/nntp/errors.go        |   4 +-
+ internal/nntp/takedown_test.go | 110 +++++++++++++++++++++++++++++++++
+ 2 files changed, 113 insertions(+), 1 deletion(-)
+ create mode 100644 internal/nntp/takedown_test.go
+
+diff --git a/internal/nntp/errors.go b/internal/nntp/errors.go
+index 953db92..f0e51b7 100644
+--- a/internal/nntp/errors.go
++++ b/internal/nntp/errors.go
+@@ -190,7 +190,9 @@ func isConnectionLike(err error) bool {
+ // classifyNNTPError classifies an NNTP response code into an error type
+ func classifyNNTPError(code int, message string) *Error {
+ 	switch {
+-	case code == 430 || code == 423:
++	case code == 430 || code == 423 || code == 451:
++		// 451 is what some providers (e.g. Giganews) answer for an article
++		// removed by a takedown: as permanent as a 430.
+ 		return &Error{Type: ErrorTypeArticleNotFound, Code: code, Message: message}
+ 	case code == 411:
+ 		return &Error{Type: ErrorTypeGroupNotFound, Code: code, Message: message}
+diff --git a/internal/nntp/takedown_test.go b/internal/nntp/takedown_test.go
+new file mode 100644
+index 0000000..a370672
+--- /dev/null
++++ b/internal/nntp/takedown_test.go
+@@ -0,0 +1,110 @@
++package nntp
++
++import (
++	"context"
++	"errors"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/sirrobot01/decypharr/internal/config"
++	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
++)
++
++func TestClassifyTakedownAsArticleNotFound(t *testing.T) {
++	err := classifyNNTPError(451, "0 <gone@example>")
++	if !IsArticleNotFoundError(err) || err.Code != 451 {
++		t.Fatalf("451 classified as %s (code %d), want ARTICLE_NOT_FOUND (code 451)", err.Type, err.Code)
++	}
++	for _, code := range []int{400, 403, 450, 452, 500, 502, 503} {
++		if IsArticleNotFoundError(classifyNNTPError(code, "")) {
++			t.Errorf("code %d must not count as a missing article", code)
++		}
++	}
++}
++
++// One provider answering 451 while the rest answer 430 must be a definitive
++// miss, but any provider that has the article still wins, whatever the order.
++func TestBatchStatTakedownAcrossProviders(t *testing.T) {
++	const missing, present = "430 no such article\r\n", "223 0 <a@example>\r\n"
++	const takedown = "451 0 <a@example>\r\n"
++	for _, tc := range []struct {
++		name          string
++		first, second string
++		available     bool
++	}{
++		{"430 then 451", missing, takedown, false},
++		{"451 then 430", takedown, missing, false},
++		{"451 then present", takedown, present, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			first, second := newTestPool(1), newTestPool(1)
++			first.config.Host, first.config.Backbone = "first", "one"
++			second.config.Host, second.config.Backbone = "second", "two"
++			client := newTieredAcquireTestClient(first, second, 0)
++			var done []<-chan error
++			for i, pp := range []*ProviderPool{first, second} {
++				conn, server := newBodyTestConn(t)
++				poolEntry(pp, conn, 0)
++				done = append(done, serveStatPipeline(server, 1, []string{[]string{tc.first, tc.second}[i]}))
++			}
++			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
++			defer cancel()
++			results, err := client.batchStatAcrossProviders(ctx, []string{"a@example"})
++			if err != nil {
++				t.Fatal(err)
++			}
++			if results[0].Available != tc.available {
++				t.Fatalf("available = %v, want %v", results[0].Available, tc.available)
++			}
++			if !tc.available && !IsArticleNotFoundError(results[0].Error) {
++				t.Fatalf("error = %v, want article-not-found", results[0].Error)
++			}
++			for _, d := range done {
++				if err := <-d; err != nil {
++					t.Fatal(err)
++				}
++			}
++		})
++	}
++}
++
++func TestFailoverContinuesPastTakedown(t *testing.T) {
++	var providers []config.UsenetProvider
++	for i, backbone := range []string{"first", "second"} {
++		server, err := nntpd.New(nntpd.Config{})
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer server.Close()
++		host, port := server.Addr()
++		if i == 1 {
++			host = "localhost"
++		}
++		providers = append(providers, config.UsenetProvider{Host: host, Port: port, MaxConnections: 1, Priority: i + 1, Backbone: backbone})
++	}
++	client, err := NewClient(&config.Config{Retries: 1, Usenet: config.Usenet{Providers: providers}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++
++	var visited []string
++	err = client.ExecuteWithFailover(t.Context(), WorkloadStreamDemand, func(conn *Connection) error {
++		visited = append(visited, conn.pool.config.Backbone)
++		if len(visited) == 1 {
++			return classifyNNTPError(451, "0 <a@example>")
++		}
++		return nil
++	})
++	if err != nil || !slices.Equal(visited, []string{"first", "second"}) {
++		t.Fatalf("visited %v, err %v; want the second provider to serve it", visited, err)
++	}
++
++	err = client.ExecuteWithFailover(t.Context(), WorkloadStreamDemand, func(*Connection) error {
++		return classifyNNTPError(451, "0 <a@example>")
++	})
++	if !errors.Is(err, ErrAllProvidersFailed) || !IsArticleNotFoundError(err) {
++		t.Fatalf("err = %v, want all providers failed with article-not-found", err)
++	}
++}
+-- 
+2.34.1
+
